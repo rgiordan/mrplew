@@ -9,10 +9,11 @@ Authors@R:
            comment = c(ORCID = "0000-0002-5686-9210"))
 Description: Approximate weights for MrP analyses
 Depends: R (>= 4.1.0), dplyr, ggplot2, mvtnorm, tidybayes, einsum
+Imports: lme4, Matrix, methods, stats, utils
 License: Apache 2.0
 Encoding: UTF-8
 LazyData: true
 Roxygen: list(markdown = TRUE)
-RoxygenNote: 7.3.2
 Suggests:
-    testthat, purrr, rlang
+    testthat, purrr, rlang, reformulas
+Config/roxygen2/version: 8.1.0

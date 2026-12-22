@@ -1,13 +1,13 @@
 #!/usr/bin/env Rscript
 #
-# Tests for new_data_design: the new-data design matrices must line up with
+# Tests for get_lmer_design_matrices: the new-data design matrices must line up with
 # the fitted coordinates of an lme4 model and reproduce predict().
 
 library(mrplew)
 library(testthat)
 library(lme4)
 
-context("new_data_design")
+context("get_lmer_design_matrices")
 
 
 # Fit quietly: some corner cases (rank deficiency, tiny groups) make lme4
@@ -20,7 +20,7 @@ QuietFit <- function(expr) {
 # Check the shapes and names of a design against the fit, and that it
 # reproduces lme4's own link-scale prediction.
 ExpectMatchesLme4 <- function(fit, newdata, allow_new_levels = FALSE) {
-  design <- new_data_design(fit, newdata, allow_new_levels = allow_new_levels,
+  design <- get_lmer_design_matrices(fit, newdata, allow_new_levels = allow_new_levels,
                             check_predictions = FALSE)
 
   expect_equal(dim(design$fixed_design), c(nrow(newdata), length(fixef(fit))))
@@ -45,7 +45,7 @@ ExpectMatchesLme4 <- function(fit, newdata, allow_new_levels = FALSE) {
 # On the training data itself, the design must equal lme4's own X and Zt
 # exactly, entry by entry.
 ExpectReproducesTrainingDesign <- function(fit, data) {
-  design <- new_data_design(fit, data)
+  design <- get_lmer_design_matrices(fit, data)
   fitted_fixed_design <- getME(fit, "X")
   AssertNearlyEqual(design$fixed_design, unname(as.matrix(fitted_fixed_design)),
                     tol = 1e-12, desc = "X")
@@ -208,7 +208,7 @@ test_that("offsets in the formula are evaluated on newdata", {
 test_that("an offset passed with offset= is an error", {
   fit <- lmer(Reaction ~ Days + (1 | Subject), sleepstudy,
               offset = rep(1, nrow(sleepstudy)))
-  expect_error(new_data_design(fit, sleepstudy[1:2, ]), "offset")
+  expect_error(get_lmer_design_matrices(fit, sleepstudy[1:2, ]), "offset")
 })
 
 
@@ -224,7 +224,7 @@ test_that("weights and REML do not affect the design", {
 test_that("unseen grouping levels are an error unless allowed", {
   fit <- lmer(Reaction ~ Days + (Days | Subject), sleepstudy)
   newdata <- data.frame(Days = c(1, 2, 3), Subject = c("308", "999", "999"))
-  expect_error(new_data_design(fit, newdata), "999")
+  expect_error(get_lmer_design_matrices(fit, newdata), "999")
   design <- ExpectMatchesLme4(fit, newdata, allow_new_levels = TRUE)
   expect_equal(Matrix::colSums(abs(design$random_design_t))[2:3], c(0, 0))
 })
@@ -240,27 +240,27 @@ test_that("unseen levels in only one of two crossed factors", {
 test_that("unseen fixed-effect factor levels are an error", {
   data <- transform(sleepstudy, half = factor(ifelse(Days < 5, "first", "second")))
   fit <- lmer(Reaction ~ half + (1 | Subject), data)
-  expect_error(new_data_design(
+  expect_error(get_lmer_design_matrices(
     fit, data.frame(half = "third", Subject = "308")))
 })
 
 
 test_that("missing values and missing variables are errors", {
   fit <- lmer(Reaction ~ Days + (1 | Subject), sleepstudy)
-  expect_error(new_data_design(fit, data.frame(Days = NA, Subject = "308")),
+  expect_error(get_lmer_design_matrices(fit, data.frame(Days = NA, Subject = "308")),
                "missing values")
-  expect_error(new_data_design(fit, data.frame(Days = 1, Subject = NA)),
+  expect_error(get_lmer_design_matrices(fit, data.frame(Days = 1, Subject = NA)),
                "missing values")
-  expect_error(new_data_design(fit, data.frame(Days = 1)), "missing variables")
-  expect_error(new_data_design(fit, sleepstudy[0, ]), "at least one row")
-  expect_error(new_data_design(lm(Reaction ~ Days, sleepstudy), sleepstudy),
+  expect_error(get_lmer_design_matrices(fit, data.frame(Days = 1)), "missing variables")
+  expect_error(get_lmer_design_matrices(fit, sleepstudy[0, ]), "at least one row")
+  expect_error(get_lmer_design_matrices(lm(Reaction ~ Days, sleepstudy), sleepstudy),
                "merMod")
 })
 
 
 test_that("the built-in prediction check passes", {
   fit <- lmer(Reaction ~ Days + (Days | Subject), sleepstudy)
-  expect_silent(new_data_design(fit, sleepstudy[1:3, ], check_predictions = TRUE))
+  expect_silent(get_lmer_design_matrices(fit, sleepstudy[1:3, ], check_predictions = TRUE))
 })
 
 

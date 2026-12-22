@@ -34,7 +34,7 @@
 #'   * `offset`: numeric vector with the formula offset of each row of
 #'     `newdata` (zero if the formula has none).
 #'@export
-new_data_design <- function(fit, newdata, allow_new_levels = FALSE,
+get_lmer_design_matrices <- function(fit, newdata, allow_new_levels = FALSE,
                                 check_predictions = TRUE) {
   if (!inherits(fit, "merMod")) {
     stop("fit must be an lme4 fit (a merMod object)")
@@ -55,7 +55,7 @@ new_data_design <- function(fit, newdata, allow_new_levels = FALSE,
 
   fixed_terms <- stats::delete.response(stats::terms(fit, fixed.only = TRUE))
   random_terms <- stats::delete.response(stats::terms(fit, random.only = TRUE))
-  check_no_missing_values(newdata, union(all.vars(fixed_terms), all.vars(random_terms)))
+  stop_if_missing_values(newdata, union(all.vars(fixed_terms), all.vars(random_terms)))
 
   fixed <- get_new_fixed_design(fit, newdata, fixed_terms, fitted_levels)
   random_design_t <- get_new_random_design_t(
@@ -81,9 +81,16 @@ new_data_design <- function(fit, newdata, allow_new_levels = FALSE,
 }
 
 
-# Levels of each factor or character column of a fitted model frame.
-# Character columns are given their sorted unique values, which is how
-# model.matrix codes them in the fit.
+# Levels of each categorical variable used in a fit.
+#
+# Input:
+#   fitted_frame: data frame, the model frame of the fit,
+#     i.e. stats::model.frame(fit), with one column per variable in the formula.
+# Output:
+#   Named list with one entry per factor or character column of fitted_frame.
+#   Each entry is a character vector of that variable's levels in the order
+#   the fit used: levels(column) for factors, and sort(unique(column)) for
+#   character columns, which is how model.matrix codes them.
 get_fitted_variable_levels <- function(fitted_frame) {
   is_categorical <- vapply(
     fitted_frame, function(column) is.factor(column) || is.character(column), TRUE)
@@ -93,7 +100,16 @@ get_fitted_variable_levels <- function(fitted_frame) {
 }
 
 
-check_no_missing_values <- function(newdata, variable_names) {
+# Stop with an informative error if newdata lacks a needed variable, or has a
+# missing value in one.
+#
+# Input:
+#   newdata: data frame of new rows, as passed to get_lmer_design_matrices.
+#   variable_names: character vector, the names of the variables the model
+#     formula needs (from all.vars on the fit's fixed and random terms).
+# Output:
+#   None; called for its error.  Returns NULL invisibly when all is well.
+stop_if_missing_values <- function(newdata, variable_names) {
   missing_variables <- setdiff(variable_names, names(newdata))
   if (length(missing_variables) > 0) {
     stop("newdata is missing variables: ", paste(missing_variables, collapse = ", "))
@@ -103,11 +119,24 @@ check_no_missing_values <- function(newdata, variable_names) {
     stop("newdata has missing values in: ",
          paste(variable_names[has_missing], collapse = ", "))
   }
+  invisible(NULL)
 }
 
 
-# Model frame of newdata for the given terms, with categorical variables coded
-# with the fitted levels.
+# Model frame of newdata, with categorical variables coded as in the fit.
+#
+# Input:
+#   model_terms: terms object without a response, e.g.
+#     delete.response(terms(fit, fixed.only = TRUE)).  Any data-dependent
+#     transformations (poly, scale, ...) carry their fitted parameters in its
+#     "predvars" attribute.
+#   newdata: data frame of new rows, as passed to get_lmer_design_matrices.
+#   fitted_levels: named list of fitted levels, from get_fitted_variable_levels.
+# Output:
+#   Data frame with one row per row of newdata and one column per variable
+#   (or transformed variable) in model_terms, as returned by
+#   stats::model.frame.  Factor and character variables are factors with the
+#   fitted levels; a value the fit has not seen becomes NA.
 get_new_model_frame <- function(model_terms, newdata, fitted_levels) {
   levels_used <- fitted_levels[intersect(names(fitted_levels), all.vars(model_terms))]
   for (name in names(levels_used)) {
@@ -120,6 +149,20 @@ get_new_model_frame <- function(model_terms, newdata, fitted_levels) {
 
 
 # Fixed-effect design and formula offset of newdata.
+#
+# Input:
+#   fit: lme4 merMod fit.
+#   newdata: data frame of new rows, as passed to get_lmer_design_matrices.
+#   fixed_terms: terms object of the fixed-effect part of the formula, without
+#     the response: delete.response(terms(fit, fixed.only = TRUE)).
+#   fitted_levels: named list of fitted levels, from get_fitted_variable_levels.
+# Output:
+#   List with
+#     fixed_design: dense numeric matrix, one row per row of newdata, with the
+#       same columns (names and order) as lme4::getME(fit, "X"), so that
+#       fixed_design %*% fixef(fit) is the fixed part of the linear predictor.
+#     offset: numeric vector, one entry per row of newdata, the value of any
+#       offset() terms in the formula (zeros if there are none).
 get_new_fixed_design <- function(fit, newdata, fixed_terms, fitted_levels) {
   fitted_fixed_design <- lme4::getME(fit, "X")
   fixed_frame <- get_new_model_frame(fixed_terms, newdata, fitted_levels)
@@ -151,6 +194,22 @@ get_new_fixed_design <- function(fit, newdata, fixed_terms, fitted_levels) {
 # Transposed random-effect design of newdata, with one row per fitted random
 # effect.
 #
+# Input:
+#   fit: lme4 merMod fit.
+#   newdata: data frame of new rows, as passed to get_lmer_design_matrices.
+#   random_terms: terms object of the variables in the random-effect terms,
+#     without the response: delete.response(terms(fit, random.only = TRUE)).
+#   fitted_frame: data frame, the model frame of the fit, stats::model.frame(fit).
+#   fitted_levels: named list of fitted levels, from get_fitted_variable_levels.
+#   allow_new_levels: logical; see get_lmer_design_matrices.
+# Output:
+#   Sparse Matrix (dgCMatrix) with one row per fitted random effect, in the
+#   order of lme4::getME(fit, "b") and with the row names of
+#   lme4::getME(fit, "Zt"), and one column per row of newdata.  Its transpose
+#   times getME(fit, "b") is the random part of the linear predictor.  Rows
+#   for groups that do not appear in newdata are zero.
+#
+# How it works:
 # lme4 builds Zt with one block of rows per random-effect term.  Within a
 # term, rows run over the levels of its grouping factor, and within each level
 # over the term's coefficients.  The new data usually has only some of the
@@ -208,8 +267,22 @@ get_new_random_design_t <- function(fit, newdata, random_terms, fitted_frame,
 }
 
 
-# One identifying string per row of an lme4 Zt: the term (grouping factor name
-# and coefficient names), the level and the coefficient, in lme4's row order.
+# One identifying string per row of an lme4 random-effect design.
+#
+# Input:
+#   grouping_factors: named list of grouping factors with an "assign"
+#     attribute mapping each term to its factor, as in lme4::getME(fit, "flist")
+#     or the flist entry of mkReTrms output.
+#   coefficient_names: named list with one character vector per random-effect
+#     term, naming the term's coefficients (e.g. "(Intercept)", "Days"); the
+#     list names are the grouping factor names.  As in lme4::getME(fit, "cnms")
+#     or the cnms entry of mkReTrms output.
+# Output:
+#   Character vector with one entry per row of the corresponding Zt, in lme4's
+#   row order (term, then level, then coefficient).  Each entry joins the term
+#   (grouping factor name and its coefficient names), the level and the
+#   coefficient with carriage returns, so that rows of two designs built from
+#   the same formula can be matched by value.
 get_random_effect_row_keys <- function(grouping_factors, coefficient_names) {
   factor_of_term <- attr(grouping_factors, "assign")
   term_keys <- lapply(seq_along(coefficient_names), function(term) {
